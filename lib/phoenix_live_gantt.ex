@@ -217,6 +217,33 @@ defmodule PhoenixLiveGantt do
   attr :show_progress, :boolean, default: true
   attr :show_today, :boolean, default: true
 
+  # ── Bar label (the default title rendered on/near each bar) ──────────────
+  # Three orthogonal knobs. All are ignored when the `:item` slot is supplied
+  # (the consumer then owns the bar interior). The sidebar label column always
+  # shows the title regardless of these.
+  attr :label_position, :atom,
+    default: :inside,
+    values: [:none, :inside, :outside, :fit],
+    doc:
+      "Where each bar's default title renders. `:none` — no bar label (lean on the sidebar; bars stay clean). `:inside` — overlaid on the bar, clipped or spilling per `label_overflow` (a short bar may show a stub). `:outside` — in the empty track beside the bar, never clipped (best when bars are short). `:fit` — overlaid on the bar but HIDDEN on bars too narrow to show at least `label_fit_ratio` of the label, so you get the label on the bars that fit it and a clean bar (no stub) on the ones that don't. The fit test is a pure-CSS container query against the bar's RENDERED width, so it tracks the responsive fill at every zoom with no JavaScript. Rendered as a sibling overlay in every mode, so the bar's `overflow-hidden` never clips an `:outside`/`:visible` label."
+
+  attr :label_side, :atom,
+    default: :auto,
+    values: [:auto, :left, :right],
+    doc:
+      "Which side / alignment the label takes. For `:outside`: `:right` = just past the bar's end, `:left` = just before its start, `:auto` = after the bar but flips to before when it would run past the right edge. For `:inside`/`:fit`: text alignment within the bar (`:right` hugs the end, `:left`/`:auto` the start)."
+
+  attr :label_overflow, :atom,
+    default: :truncate,
+    values: [:truncate, :clip, :visible],
+    doc:
+      "How an `:inside` label handles a bar too narrow for it: `:truncate` clips with an ellipsis (…), `:clip` clips hard (no ellipsis), `:visible` lets the text spill past the bar's edge (not clipped). No effect for `:outside` (never clipped), `:fit` (always truncates the shown ones), or `:none`."
+
+  attr :label_fit_ratio, :float,
+    default: 0.5,
+    doc:
+      "For `label_position: :fit`, the minimum fraction of the label that must fit within the bar's RENDERED width for the label to show at all (0.5 = half, 1.0 = only when it fully fits). Bars narrower than that hide the label entirely instead of showing a clipped stub. Evaluated in the browser via a container query, so it stays correct under the responsive fill at every zoom. The label's width is estimated from its character count, so the threshold is approximate."
+
   attr :show_today_edge, :boolean,
     default: true,
     doc:
@@ -322,9 +349,14 @@ defmodule PhoenixLiveGantt do
   # into view. The label-header + time wrapper always span the full content width.
   attr :main_header_class, :string, default: "flex sticky top-0 z-20"
 
+  # `sticky left-0` pins the corner "Task" cell to the left edge while the time
+  # columns scroll horizontally underneath (it already rides the parent's
+  # `sticky top-0` for vertical scroll, so the corner stays put on both axes).
+  # `z-20` keeps it above the column headers that slide under it; the opaque
+  # `bg-base-100` masks them.
   attr :label_header_class, :string,
     default:
-      "flex-shrink-0 bg-base-100 border-r border-base-content/10 border-b-2 border-b-base-content/15 px-3 py-2 font-semibold text-sm text-base-content"
+      "sticky left-0 z-20 flex-shrink-0 bg-base-100 border-r border-base-content/10 border-b-2 border-b-base-content/15 px-3 py-2 font-semibold text-sm text-base-content"
 
   attr :column_header_class, :string,
     default: "text-xs text-center py-2 border-r border-base-content/5 font-medium flex-shrink-0"
@@ -341,9 +373,19 @@ defmodule PhoenixLiveGantt do
   attr :row_class, :string,
     default: "relative border-b border-base-content/5 hover:bg-base-content/[0.02]"
 
-  # Label column (left-side row holding the item's label)
+  # Label column (left-side column holding every item's label row).
+  # `sticky left-0` pins the whole sidebar to the left edge during horizontal
+  # scroll so task identity stays visible no matter how far the timeline is
+  # panned; the opaque `bg-base-100` masks the body content sliding under it.
+  # `sticky` still establishes the containing block for the absolutely-positioned
+  # label popovers, so they keep anchoring to this column. The stacking z-index
+  # (55 — above bars z-10 / connectors z-20 / today z-30 / milestones z-40 /
+  # badges z-50, below the bar popover z-60) is applied INLINE in the template,
+  # not as a `z-[55]` utility: a correctness-critical sticky-overlay z must not
+  # depend on the host's Tailwind scanning the package for an arbitrary value
+  # (the README's #1 gotcha — library arbitrary classes get purged).
   attr :label_col_class, :string,
-    default: "relative flex-shrink-0 border-r border-base-content/10"
+    default: "sticky left-0 flex-shrink-0 bg-base-100 border-r border-base-content/10"
 
   attr :label_row_class, :string,
     default:
@@ -401,7 +443,11 @@ defmodule PhoenixLiveGantt do
   attr :bar_background_class, :string, default: "absolute inset-0 rounded"
   attr :bar_default_color_class, :string, default: "bg-primary"
 
-  attr :bar_title_class, :string, default: "relative z-10 text-xs font-medium truncate px-2"
+  # Typography for the bar label only. Positioning, width, vertical centering,
+  # overflow (truncate/clip/visible) and on-bar-vs-on-track text color are all
+  # derived from `label_position` / `label_side` / `label_overflow` in
+  # `bar_label_layout/7`, so this carries just font/size.
+  attr :bar_title_class, :string, default: "text-xs font-medium"
   attr :bar_title_cancelled_class, :string, default: "line-through"
 
   # Progress fill on the bar
@@ -1042,7 +1088,17 @@ defmodule PhoenixLiveGantt do
              scrolling) when the natural content is wider. The timeline parts
              below `flex-1` + `min-width: content_width` to realize the
              fill-vs-scroll, all in CSS — no measurement, no round-trip. --%>
-        <div class="flex flex-col relative min-w-full">
+        <%!-- `width: max-content` sizes the wrapper to the FULL chart width (label
+             column + the timeline's `content_width`), not just the viewport.
+             Without it the header/body rows are only viewport-wide and the
+             timeline merely overflows them — so the sticky left column has only
+             ~one viewport of travel before it hits its parent's right edge and
+             unsticks mid-scroll (visible at fine zooms where the content far
+             exceeds the viewport). `min-w-full` still floors a short chart at the
+             viewport so the timeline's `flex-1` fills it. Inline (not a `w-max`
+             utility) so this load-bearing width can't be purged by a host that
+             doesn't scan the package. --%>
+        <div class="flex flex-col relative min-w-full" style="width: max-content">
           <%!-- Column headers --%>
           <div class={["lg-header", @main_header_class]}>
             <%!-- Label column header --%>
@@ -1096,10 +1152,12 @@ defmodule PhoenixLiveGantt do
                chart is scrolled vertically. Without it, milestones/badges/etc.
                outrank the header and bleed on top of it. --%>
           <div class="flex relative isolate">
-            <%!-- Label column (left) --%>
+            <%!-- Label column (left). `z-index: 55` (inline — see the
+                 `label_col_class` attr docs) keeps the sticky sidebar above the
+                 body layers that scroll under it. --%>
             <div
               class={@label_col_class}
-              style={"width: #{Safe.sanitize_css_dimension(@label_width, "14rem")}"}
+              style={"width: #{Safe.sanitize_css_dimension(@label_width, "14rem")}; z-index: 55"}
             >
               <%= for {event, idx} <- Enum.with_index(@sorted_events) do %>
                 <%!-- Group header row (inside label column) --%>
@@ -1383,26 +1441,21 @@ defmodule PhoenixLiveGantt do
                       >
                       </div>
 
-                      <%!-- Label on bar --%>
-                      <%= if @item != [] do %>
-                        <div class="relative z-10 w-full">
-                          {render_slot(@item, event)}
-                        </div>
-                      <% else %>
-                        <span class={[
-                          @bar_title_class,
-                          event.text_color || Safe.infer_text_color(event.color),
-                          event.status == :cancelled && @bar_title_cancelled_class
-                        ]}>
-                          {event.title || I18n.label(:no_title, @translations)}
-                        </span>
-                      <% end %>
+                      <%!-- Custom in-bar content (slot only). The DEFAULT title no
+                           longer renders inside the bar — a short bar clipped it to
+                           "S…". It now renders in the empty track beside the bar (see
+                           the `lg-track-label` sibling below the bar/milestone), so a
+                           task is readable at any width. A consumer that supplies the
+                           `:item` slot still owns the bar's interior. --%>
+                      <div :if={@item != []} class="relative z-10 w-full">
+                        {render_slot(@item, event)}
+                      </div>
                     </div>
 
                     <%!-- Too-small-to-see marker. A bar whose TRUE width is
                        sub-pixel at the current zoom/fill renders as a hairline
-                       (or vanishes). This fixed-size down-triangle, anchored at
-                       the task's start, signals "a task lives here".
+                       (or vanishes). This fixed-size down-triangle, centered on the
+                       task's span, signals "a task lives here".
 
                        The container's width tracks the bar's RENDERED width (same
                        `%`), and `container-type: inline-size` makes it a CSS
@@ -1411,7 +1464,11 @@ defmodule PhoenixLiveGantt do
                        `tiny_bar_px` screen px. No JS measures anything: the server
                        emits the rule, the browser resolves it (and re-resolves on
                        resize). The marker keeps the bar's popover wiring so it's
-                       clickable even when the bar is ~0px. --%>
+                       clickable even when the bar is ~0px. The marker sits at the
+                       container's mid-point (`left: 50%` of the bar-width
+                       container) so it centers over the task rather than poking off
+                       its leading edge; for a ~0px bar mid ≈ start, so it stays put.
+                       --%>
                     <div
                       :if={@tiny_bar_px > 0}
                       class="lg-tiny-container absolute pointer-events-none"
@@ -1423,7 +1480,7 @@ defmodule PhoenixLiveGantt do
                           "lg-tiny-marker absolute z-30 cursor-pointer pointer-events-auto",
                           event.color || @bar_default_color_class
                         ]}
-                        style="left: 0; top: 2px; width: 10px; height: 7px; transform: translateX(-50%); clip-path: polygon(0 0, 100% 0, 50% 100%)"
+                        style="left: 50%; top: 2px; width: 10px; height: 7px; transform: translateX(-50%); clip-path: polygon(0 0, 100% 0, 50% 100%)"
                         phx-hook={@enable_hooks && "LgBarPopover"}
                         data-popover-target={popover_id}
                         data-event-id={event.id}
@@ -1449,6 +1506,58 @@ defmodule PhoenixLiveGantt do
                       class={@badge_class}
                       default_color={@badge_default_color_class}
                     />
+                  <% end %>
+
+                  <%!-- Bar label (the DEFAULT title — skipped when the `:item` slot
+                       owns the bar interior). A sibling overlay in every mode, so
+                       the bar's overflow-hidden never clips an `:outside` label and
+                       an `:inside`/`:visible` one can spill past the bar's end.
+                       Placement / alignment / overflow / text color come from
+                       `bar_label_layout/8` (driven by `label_position`,
+                       `label_side`, `label_overflow`, `label_fit_ratio`); `nil` =
+                       `:none` (no label). Vertically centered via `line-height` so
+                       truncate stays a reliable single-line block.
+
+                       `:fit` makes the overlay a container-query container and wraps
+                       the text in a queryable inner span; the injected `@container`
+                       rule below hides that span when the bar renders too narrow to
+                       show `label_fit_ratio` of the label — fill-aware, no JS (same
+                       mechanism as the too-small-to-see marker). --%>
+                  <% bar_title = event.title || I18n.label(:no_title, @translations) %>
+                  <% lbl =
+                    bar_label_layout(
+                      @label_position,
+                      @label_side,
+                      @label_overflow,
+                      @label_fit_ratio,
+                      bar,
+                      @content_width,
+                      bar_label_est(bar_title),
+                      @row_px
+                    ) %>
+                  <div
+                    :if={lbl && @item == [] && bar_title not in [nil, ""]}
+                    class={[
+                      "lg-bar-label absolute top-0 pointer-events-none",
+                      @bar_title_class,
+                      lbl.overflow_class,
+                      event.status == :cancelled && @bar_title_cancelled_class,
+                      lbl.text_color || event.text_color || Safe.infer_text_color(event.color)
+                    ]}
+                    style={lbl.style}
+                    data-event-id={event.id}
+                    aria-hidden="true"
+                  >
+                    <%= if lbl.fit? do %>
+                      <span id={"#{bar_id}-fl"} class="block truncate">{bar_title}</span>
+                    <% else %>
+                      {bar_title}
+                    <% end %>
+                  </div>
+                  <%= if lbl && lbl.fit? && @item == [] && bar_title not in [nil, ""] do %>
+                    {Phoenix.HTML.raw(
+                      "<style>@container (max-width:#{lbl.fit_bp}px){##{bar_id}-fl{display:none}}</style>"
+                    )}
                   <% end %>
 
                   <%!-- Popover anchored to the bar / milestone's left edge —
@@ -3056,6 +3165,116 @@ defmodule PhoenixLiveGantt do
 
   defp estimate_label_width(label) when is_binary(label),
     do: String.length(label) * @label_char_px
+
+  # Gap (px) between a bar and an `:outside` label.
+  @track_label_gap_px 6
+
+  # Rough px width of one bar-label character. The bar label is `text-xs` (~12px),
+  # heavier than the connector label (`text-[0.6rem]`, `@label_char_px`), so it
+  # gets its own estimate — used for the `:outside` after→before flip and the
+  # `:fit` container-query breakpoint. Approximate by design (no font metrics).
+  @bar_label_char_px 7
+
+  defp bar_label_est(nil), do: 0
+  defp bar_label_est(title) when is_binary(title), do: String.length(title) * @bar_label_char_px
+
+  # Layout for the default bar label, driven by `label_position` / `label_side` /
+  # `label_overflow` / `label_fit_ratio`. Returns `nil` for `:none` (and for a
+  # milestone in `:fit`, which has no width to fit into), else a map the template
+  # applies: `:style` (inline position/width/height/z), `:overflow_class`,
+  # `:text_color` (nil = use the bar's contrast color), `:fit?` (wrap the text in
+  # a queryable inner span), and `:fit_bp` (the container-query breakpoint px).
+  # It's always a sibling overlay, so the bar's overflow-hidden never clips it.
+  defp bar_label_layout(:none, _side, _overflow, _fit, _bar, _cw, _est, _row), do: nil
+
+  # In the empty TRACK beside the bar — never clipped (shrink-to-fit, abspos).
+  # `:right` = after the bar, `:left` = before it, `:auto` = after unless it would
+  # run past the right margin, then before. Sits on the chart bg → muted color.
+  #
+  # The ANCHOR is a content-% position (a true bar edge, or a milestone's center)
+  # so it tracks the event as the responsive fill stretches the timeline; the
+  # GAP is FIXED px padding so it stays constant at every zoom. A milestone has no
+  # width — anchoring at its center with a `@milestone_edge_px`-wide pad clears the
+  # diamond. (Offsetting the anchor in content px instead would get multiplied by
+  # the fill factor, so a short/zoomed-out chart pushed the label far off the
+  # diamond.)
+  defp bar_label_layout(:outside, side, _overflow, _fit, bar, cw, est, row) do
+    {anchor_after_px, anchor_before_px, pad} =
+      if bar.milestone do
+        center = bar.left_px
+        {center, center, @milestone_edge_px + @track_label_gap_px}
+      else
+        {bar.left_px + bar.width_px, bar.left_px, @track_label_gap_px}
+      end
+
+    after? =
+      case side do
+        :left -> false
+        :right -> true
+        _ -> anchor_after_px + pad + est <= cw - @axis_pad_px
+      end
+
+    pos =
+      if after?,
+        do: "left: #{pct(anchor_after_px, cw)}%; padding-left: #{pad}px; text-align: left;",
+        else:
+          "right: #{pct(cw - anchor_before_px, cw)}%; padding-right: #{pad}px; text-align: right;"
+
+    %{
+      style: pos <> " height: #{row}px; line-height: #{row}px; z-index: 10;",
+      overflow_class: "whitespace-nowrap",
+      text_color: "text-base-content/80",
+      fit?: false,
+      fit_bp: nil
+    }
+  end
+
+  # Overlaid ON the bar (width = bar width). `:truncate`/`:clip` clip to the bar;
+  # `:visible` lets the text spill. `:right` hugs the bar's end. Text color is nil
+  # so the template uses the bar's on-color contrast.
+  defp bar_label_layout(:inside, side, overflow, _fit, bar, cw, _est, row) do
+    overflow_class =
+      case overflow do
+        :clip -> "overflow-hidden whitespace-nowrap text-clip"
+        :visible -> "overflow-visible whitespace-nowrap"
+        _ -> "truncate"
+      end
+
+    %{
+      style: inside_style(bar, cw, row, side),
+      overflow_class: overflow_class,
+      text_color: nil,
+      fit?: false,
+      fit_bp: nil
+    }
+  end
+
+  # Like `:inside` (overlaid on the bar, truncated), but the bar becomes a CSS
+  # query container and the label's text is hidden when the bar's RENDERED width
+  # is at/under `fit_ratio` of the label's estimated width. So a bar wide enough
+  # to show ≥ `fit_ratio` of the label keeps it (truncated to whatever fits) and a
+  # narrower bar shows a clean bar — decided per-bar in the browser, fill-aware.
+  # A milestone has ~no width, so it would always hide → render no label for it.
+  defp bar_label_layout(:fit, _side, _overflow, _fit, %{milestone: true}, _cw, _est, _row),
+    do: nil
+
+  defp bar_label_layout(:fit, side, _overflow, fit_ratio, bar, cw, est, row) do
+    %{
+      style: inside_style(bar, cw, row, side) <> " container-type: inline-size;",
+      overflow_class: "overflow-hidden",
+      text_color: nil,
+      fit?: true,
+      fit_bp: max(round(fit_ratio * est), 1)
+    }
+  end
+
+  # Shared inline style for a label overlaid on the bar (`:inside` / `:fit`).
+  defp inside_style(bar, cw, row, side) do
+    align = if side == :right, do: "right", else: "left"
+
+    "left: #{pct(bar.left_px, cw)}%; width: #{pct(bar.width_px, cw)}%; " <>
+      "height: #{row}px; line-height: #{row}px; padding: 0 8px; text-align: #{align}; z-index: 11;"
+  end
 
   # Slide the label along its segment (a horizontal leg for detours, a
   # vertical trunk otherwise) until its rect doesn't overlap any

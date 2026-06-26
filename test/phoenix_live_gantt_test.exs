@@ -3401,6 +3401,16 @@ defmodule PhoenixLiveGanttTest do
       assert html =~ "clip-path: polygon(0 0, 100% 0, 50% 100%)"
       assert html =~ ~s(data-popover-target="c-bar-popover-t2")
 
+      # The marker → popover → bar chain the LgBarPopover hook walks when a tiny
+      # task is opened via its triangle: the marker targets the popover, the
+      # popover points back at the BAR's id (`data-popover-for`), and that bar
+      # element exists. The hook re-anchors a marker-opened popover to the bar
+      # via this chain (the marker's own `left` is 0 inside the tiny-container),
+      # so it must stay intact or the popover lands in the wrong place at
+      # week/month zoom.
+      assert html =~ ~s(data-popover-for="c-bar-t2")
+      assert html =~ ~s(id="c-bar-t2")
+
       # Visibility is PURE CSS — no JS: hidden by default, revealed by a
       # container query at the (default 5px) threshold.
       assert html =~ ".lg-tiny-marker{display:none}"
@@ -4784,6 +4794,188 @@ defmodule PhoenixLiveGanttTest do
 
       assert with_hooks =~ ~s(phx-hook="LgBarPopover")
       refute without_hooks =~ ~s(phx-hook="LgBarPopover")
+    end
+  end
+
+  describe "bar labels (label_position / label_side / label_overflow)" do
+    defp labeled_task do
+      [
+        %PhoenixLiveGantt.Task{
+          id: "lab",
+          start: ~D[2026-04-05],
+          end: ~D[2026-04-10],
+          title: "Label Me",
+          color: "bg-primary"
+        }
+      ]
+    end
+
+    # The opening <div ...> tag of the bar label (class + style), or nil.
+    defp label_tag(html) do
+      case Regex.run(~r/<div[^>]*class="lg-bar-label[^>]*>/, html) do
+        [tag] -> tag
+        _ -> nil
+      end
+    end
+
+    test "label_position :none renders no on-bar label" do
+      assigns = %{events: labeled_task(), range: sample_range()}
+      html = render(~H[<.gantt events={@events} date_range={@range} label_position={:none} />])
+      refute html =~ "lg-bar-label"
+      # the title still appears (in the sidebar label column)
+      assert html =~ "Label Me"
+    end
+
+    test "label_position :inside (default) overlays the title on the bar with a width" do
+      assigns = %{events: labeled_task(), range: sample_range()}
+      html = render(~H[<.gantt events={@events} date_range={@range} />])
+      tag = label_tag(html)
+      assert tag
+      # an inside overlay is sized to the bar, so it carries left% + width%
+      assert tag =~ ~r/style="left: [\d.]+%; width: [\d.]+%;/
+    end
+
+    test "label_position :outside anchors beside the bar (no width) in a muted color" do
+      assigns = %{events: labeled_task(), range: sample_range()}
+
+      html =
+        render(~H[<.gantt events={@events} date_range={@range} label_position={:outside} />])
+
+      tag = label_tag(html)
+      assert tag
+      assert tag =~ "text-base-content/80"
+      # an outside label shrink-fits to its text — no explicit width
+      refute tag =~ "width:"
+    end
+
+    test "label_side :left puts an outside label before the bar (right-anchored)" do
+      assigns = %{events: labeled_task(), range: sample_range()}
+
+      html =
+        render(
+          ~H[<.gantt events={@events} date_range={@range} label_position={:outside} label_side={:left} />]
+        )
+
+      tag = label_tag(html)
+      assert tag =~ "right:"
+      refute tag =~ ~r/(^|[^-])left:/
+    end
+
+    test "label_side :right puts an outside label after the bar (left-anchored)" do
+      assigns = %{events: labeled_task(), range: sample_range()}
+
+      html =
+        render(
+          ~H[<.gantt events={@events} date_range={@range} label_position={:outside} label_side={:right} />]
+        )
+
+      tag = label_tag(html)
+      assert tag =~ "left:"
+      refute tag =~ ~r/(^|[^-])right:/
+    end
+
+    test "label_overflow selects the inside clip style" do
+      assigns = %{events: labeled_task(), range: sample_range()}
+
+      truncate =
+        render(
+          ~H[<.gantt events={@events} date_range={@range} label_position={:inside} label_overflow={:truncate} />]
+        )
+
+      clip =
+        render(
+          ~H[<.gantt events={@events} date_range={@range} label_position={:inside} label_overflow={:clip} />]
+        )
+
+      visible =
+        render(
+          ~H[<.gantt events={@events} date_range={@range} label_position={:inside} label_overflow={:visible} />]
+        )
+
+      assert label_tag(truncate) =~ "truncate"
+      assert label_tag(clip) =~ "text-clip"
+      assert label_tag(visible) =~ "overflow-visible"
+    end
+
+    test "the :item slot suppresses the default bar label" do
+      assigns = %{events: labeled_task(), range: sample_range()}
+
+      html =
+        render(~H[<.gantt events={@events} date_range={@range} label_position={:inside}>
+  <:item :let={e}><span class="custom-item">{e.title}</span></:item>
+</.gantt>])
+
+      assert html =~ "custom-item"
+      refute html =~ "lg-bar-label"
+    end
+
+    test "an outside milestone label clears the diamond with a FIXED px pad (not a content offset)" do
+      # A milestone has no width. Its label must anchor at the diamond's center
+      # (a content-% position that tracks the diamond) and clear it with fixed-px
+      # padding — otherwise the clearance is in content space and the responsive
+      # fill multiplies it, pushing the label far off the diamond when the chart
+      # is short / zoomed out.
+      milestone = [
+        %PhoenixLiveGantt.Task{id: "ms", start: ~D[2026-04-10], end: ~D[2026-04-10], title: "MS"}
+      ]
+
+      assigns = %{events: milestone, range: sample_range()}
+
+      html =
+        render(~H[<.gantt events={@events} date_range={@range} label_position={:outside} />])
+
+      tag = label_tag(html)
+      assert tag
+      # 18px = @milestone_edge_px (12) + @track_label_gap_px (6); a bar would be 6px.
+      assert tag =~ ~r/padding-(left|right): 18px/
+    end
+
+    test "label_position :fit overlays the label and injects a per-bar container-query hide rule" do
+      assigns = %{events: labeled_task(), range: sample_range()}
+
+      html =
+        render(~H[<.gantt id="g" events={@events} date_range={@range} label_position={:fit} />])
+
+      tag = label_tag(html)
+      assert tag
+      # the overlay becomes a query container sized to the bar
+      assert tag =~ "container-type: inline-size"
+      # the text is wrapped in a queryable inner span (id = "<bar id>-fl")
+      assert html =~ ~s(<span id="g-bar-lab-fl")
+      # a container query hides that span when the bar renders too narrow
+      assert html =~ ~r/@container \(max-width:\d+px\)\{#g-bar-lab-fl\{display:none\}\}/
+    end
+
+    test "label_fit_ratio scales the :fit container-query breakpoint" do
+      bp = fn r ->
+        assigns = %{events: labeled_task(), range: sample_range(), r: r}
+
+        html =
+          render(
+            ~H[<.gantt id="g" events={@events} date_range={@range} label_position={:fit} label_fit_ratio={@r} />]
+          )
+
+        [_, n] =
+          Regex.run(~r/@container \(max-width:(\d+)px\)\{#g-bar-lab-fl\{display:none\}\}/, html)
+
+        String.to_integer(n)
+      end
+
+      # requiring the whole label to fit (1.0) needs a wider bar than half (0.5)
+      assert bp.(1.0) > bp.(0.5)
+    end
+
+    test "label_position :fit renders no label for a milestone (no width to fit)" do
+      milestone = [
+        %PhoenixLiveGantt.Task{id: "ms", start: ~D[2026-04-10], end: ~D[2026-04-10], title: "MS"}
+      ]
+
+      assigns = %{events: milestone, range: sample_range()}
+
+      html =
+        render(~H[<.gantt id="g" events={@events} date_range={@range} label_position={:fit} />])
+
+      refute html =~ "lg-bar-label"
     end
   end
 end

@@ -269,12 +269,27 @@
       // with new geometry (zoom switch, data change) while the bar id stays
       // put. The bar element itself is always up to date, so copy from it. Only
       // for bar popovers (label popovers are anchored vertically, not by left).
+      //
+      // The anchor is the BAR, even when the trigger is the too-small-to-see
+      // triangle marker: a tiny bar is opened via `.lg-tiny-marker`, whose own
+      // `style.left` is `0` (it lives inside the bar-width tiny-container), so we
+      // resolve the bar via the popover's `data-popover-for` and copy ITS
+      // left/width. Without this the marker-opened popover kept the stale frozen
+      // position and landed in the wrong place after a zoom change.
+      let anchor = null;
+
       if (
         this.el.classList.contains("lg-bar") ||
         this.el.classList.contains("lg-milestone")
       ) {
-        if (this.el.style.left) p.style.left = this.el.style.left;
-        if (this.el.style.width) p.style.minWidth = this.el.style.width;
+        anchor = this.el;
+      } else if (this.el.classList.contains("lg-tiny-marker")) {
+        anchor = document.getElementById(p.dataset.popoverFor || "");
+      }
+
+      if (anchor) {
+        if (anchor.style.left) p.style.left = anchor.style.left;
+        if (anchor.style.width) p.style.minWidth = anchor.style.width;
       }
 
       p.classList.remove("hidden");
