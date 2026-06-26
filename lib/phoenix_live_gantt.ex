@@ -223,9 +223,9 @@ defmodule PhoenixLiveGantt do
   # shows the title regardless of these.
   attr :label_position, :atom,
     default: :inside,
-    values: [:none, :inside, :outside, :fit],
+    values: [:none, :inside, :outside, :fit, :watermark],
     doc:
-      "Where each bar's default title renders. `:none` — no bar label (lean on the sidebar; bars stay clean). `:inside` — overlaid on the bar, clipped or spilling per `label_overflow` (a short bar may show a stub). `:outside` — in the empty track beside the bar, never clipped (best when bars are short). `:fit` — overlaid on the bar but HIDDEN on bars too narrow to show at least `label_fit_ratio` of the label, so you get the label on the bars that fit it and a clean bar (no stub) on the ones that don't. The fit test is a pure-CSS container query against the bar's RENDERED width, so it tracks the responsive fill at every zoom with no JavaScript. Rendered as a sibling overlay in every mode, so the bar's `overflow-hidden` never clips an `:outside`/`:visible` label."
+      "Where each bar's default title renders. `:none` — no bar label (lean on the sidebar; bars stay clean). `:inside` — overlaid on the bar, clipped or spilling per `label_overflow` (a short bar may show a stub). `:outside` — in the empty track beside the bar, never clipped (best when bars are short). `:fit` — overlaid on the bar but HIDDEN on bars too narrow to show at least `label_fit_ratio` of the label, so you get the label on the bars that fit it and a clean bar (no stub) on the ones that don't. The fit test is a pure-CSS container query against the bar's RENDERED width, so it tracks the responsive fill at every zoom with no JavaScript. `:watermark` — like `:outside` (one copy in the empty track beside the bar, after the bar then flipping to before near the right edge), but rendered big, heavy and italic as a soft annotation (tune the softness with `label_watermark_opacity`). Rendered as a sibling overlay in every mode, so the bar's `overflow-hidden` never clips an `:outside`/`:visible` label."
 
   attr :label_side, :atom,
     default: :auto,
@@ -243,6 +243,11 @@ defmodule PhoenixLiveGantt do
     default: 0.5,
     doc:
       "For `label_position: :fit`, the minimum fraction of the label that must fit within the bar's RENDERED width for the label to show at all (0.5 = half, 1.0 = only when it fully fits). Bars narrower than that hide the label entirely instead of showing a clipped stub. Evaluated in the browser via a container query, so it stays correct under the responsive fill at every zoom. The label's width is estimated from its character count, so the threshold is approximate."
+
+  attr :label_watermark_opacity, :float,
+    default: 0.5,
+    doc:
+      "For `label_position: :watermark`, the opacity of the big italic label beside the bar (0–1). Soft by default so it reads as a quiet annotation rather than a loud title."
 
   attr :show_today_edge, :boolean,
     default: true,
@@ -1522,14 +1527,18 @@ defmodule PhoenixLiveGantt do
                        the text in a queryable inner span; the injected `@container`
                        rule below hides that span when the bar renders too narrow to
                        show `label_fit_ratio` of the label — fill-aware, no JS (same
-                       mechanism as the too-small-to-see marker). --%>
+                       mechanism as the too-small-to-see marker). `:watermark` is a
+                       single big italic copy beside the bar (like `:outside`). --%>
                   <% bar_title = event.title || I18n.label(:no_title, @translations) %>
                   <% lbl =
                     bar_label_layout(
                       @label_position,
                       @label_side,
                       @label_overflow,
-                      @label_fit_ratio,
+                      %{
+                        fit_ratio: @label_fit_ratio,
+                        watermark_opacity: @label_watermark_opacity
+                      },
                       bar,
                       @content_width,
                       bar_label_est(bar_title),
@@ -3178,27 +3187,13 @@ defmodule PhoenixLiveGantt do
   defp bar_label_est(nil), do: 0
   defp bar_label_est(title) when is_binary(title), do: String.length(title) * @bar_label_char_px
 
-  # Layout for the default bar label, driven by `label_position` / `label_side` /
-  # `label_overflow` / `label_fit_ratio`. Returns `nil` for `:none` (and for a
-  # milestone in `:fit`, which has no width to fit into), else a map the template
-  # applies: `:style` (inline position/width/height/z), `:overflow_class`,
-  # `:text_color` (nil = use the bar's contrast color), `:fit?` (wrap the text in
-  # a queryable inner span), and `:fit_bp` (the container-query breakpoint px).
-  # It's always a sibling overlay, so the bar's overflow-hidden never clips it.
-  defp bar_label_layout(:none, _side, _overflow, _fit, _bar, _cw, _est, _row), do: nil
-
-  # In the empty TRACK beside the bar — never clipped (shrink-to-fit, abspos).
-  # `:right` = after the bar, `:left` = before it, `:auto` = after unless it would
-  # run past the right margin, then before. Sits on the chart bg → muted color.
-  #
-  # The ANCHOR is a content-% position (a true bar edge, or a milestone's center)
-  # so it tracks the event as the responsive fill stretches the timeline; the
-  # GAP is FIXED px padding so it stays constant at every zoom. A milestone has no
-  # width — anchoring at its center with a `@milestone_edge_px`-wide pad clears the
-  # diamond. (Offsetting the anchor in content px instead would get multiplied by
-  # the fill factor, so a short/zoomed-out chart pushed the label far off the
-  # diamond.)
-  defp bar_label_layout(:outside, side, _overflow, _fit, bar, cw, est, row) do
+  # Position string for a label in the empty TRACK beside the bar — `:right` =
+  # just past the bar's end, `:left` = just before its start, `:auto` = after
+  # unless it would run past the right margin, then before. The ANCHOR is a
+  # content-% position (a true bar edge, or a milestone's center) so it tracks the
+  # event as the fill stretches the timeline; the GAP is FIXED px so it stays
+  # constant at every zoom. Shared by `:outside` and `:watermark`.
+  defp track_position(bar, cw, est, side) do
     {anchor_after_px, anchor_before_px, pad} =
       if bar.milestone do
         center = bar.left_px
@@ -3214,14 +3209,29 @@ defmodule PhoenixLiveGantt do
         _ -> anchor_after_px + pad + est <= cw - @axis_pad_px
       end
 
-    pos =
-      if after?,
-        do: "left: #{pct(anchor_after_px, cw)}%; padding-left: #{pad}px; text-align: left;",
-        else:
-          "right: #{pct(cw - anchor_before_px, cw)}%; padding-right: #{pad}px; text-align: right;"
+    if after?,
+      do: "left: #{pct(anchor_after_px, cw)}%; padding-left: #{pad}px; text-align: left;",
+      else:
+        "right: #{pct(cw - anchor_before_px, cw)}%; padding-right: #{pad}px; text-align: right;"
+  end
 
+  # Layout for the default bar label, driven by `label_position` / `label_side` /
+  # `label_overflow` + `opts` (`:fit_ratio`, `:watermark_opacity`).
+  # Returns `nil` for `:none` (and for a milestone in `:fit`, which has no width to
+  # fit into), else a map the template applies: `:style` (inline
+  # position/width/height/z), `:overflow_class`, `:text_color` (nil = use the
+  # bar's contrast color), and `:fit?` / `:fit_bp` (queryable inner span +
+  # container-query breakpoint). Always a sibling overlay, so the bar's
+  # overflow-hidden never clips it.
+  defp bar_label_layout(:none, _side, _overflow, _opts, _bar, _cw, _est, _row), do: nil
+
+  # One label in the empty TRACK beside the bar — never clipped (shrink-to-fit,
+  # abspos), placed by `track_position/4`. Sits on the chart bg → muted color.
+  defp bar_label_layout(:outside, side, _overflow, _opts, bar, cw, est, row) do
     %{
-      style: pos <> " height: #{row}px; line-height: #{row}px; z-index: 10;",
+      style:
+        track_position(bar, cw, est, side) <>
+          " height: #{row}px; line-height: #{row}px; z-index: 10;",
       overflow_class: "whitespace-nowrap",
       text_color: "text-base-content/80",
       fit?: false,
@@ -3232,7 +3242,7 @@ defmodule PhoenixLiveGantt do
   # Overlaid ON the bar (width = bar width). `:truncate`/`:clip` clip to the bar;
   # `:visible` lets the text spill. `:right` hugs the bar's end. Text color is nil
   # so the template uses the bar's on-color contrast.
-  defp bar_label_layout(:inside, side, overflow, _fit, bar, cw, _est, row) do
+  defp bar_label_layout(:inside, side, overflow, _opts, bar, cw, _est, row) do
     overflow_class =
       case overflow do
         :clip -> "overflow-hidden whitespace-nowrap text-clip"
@@ -3255,16 +3265,37 @@ defmodule PhoenixLiveGantt do
   # to show ≥ `fit_ratio` of the label keeps it (truncated to whatever fits) and a
   # narrower bar shows a clean bar — decided per-bar in the browser, fill-aware.
   # A milestone has ~no width, so it would always hide → render no label for it.
-  defp bar_label_layout(:fit, _side, _overflow, _fit, %{milestone: true}, _cw, _est, _row),
+  defp bar_label_layout(:fit, _side, _overflow, _opts, %{milestone: true}, _cw, _est, _row),
     do: nil
 
-  defp bar_label_layout(:fit, side, _overflow, fit_ratio, bar, cw, est, row) do
+  defp bar_label_layout(:fit, side, _overflow, opts, bar, cw, est, row) do
     %{
       style: inside_style(bar, cw, row, side) <> " container-type: inline-size;",
       overflow_class: "overflow-hidden",
       text_color: nil,
       fit?: true,
-      fit_bp: max(round(fit_ratio * est), 1)
+      fit_bp: max(round(opts.fit_ratio * est), 1)
+    }
+  end
+
+  # "Watermark" mode: one copy in the empty track beside the bar (same placement
+  # as `:outside`), but rendered big, heavy and italic at a soft opacity — a quiet
+  # oversized annotation rather than a loud title. (Started as a tiled background
+  # band; trimmed to a single beside-the-bar copy because the tiling read as too
+  # busy.)
+  defp bar_label_layout(:watermark, side, _overflow, opts, bar, cw, est, row) do
+    font = round(row * 0.72)
+
+    %{
+      style:
+        track_position(bar, cw, est, side) <>
+          " height: #{row}px; line-height: #{row}px; font-size: #{font}px; " <>
+          "font-weight: 800; font-style: italic; letter-spacing: 0.04em; " <>
+          "opacity: #{opts.watermark_opacity}; z-index: 10;",
+      overflow_class: "whitespace-nowrap",
+      text_color: "text-base-content",
+      fit?: false,
+      fit_bp: nil
     }
   end
 

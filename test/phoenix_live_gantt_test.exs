@@ -4977,5 +4977,41 @@ defmodule PhoenixLiveGanttTest do
 
       refute html =~ "lg-bar-label"
     end
+
+    test "label_position :watermark is one big italic copy beside the bar" do
+      assigns = %{events: labeled_task(), range: sample_range()}
+
+      html =
+        render(
+          ~H[<.gantt id="g" events={@events} date_range={@range} label_position={:watermark} />]
+        )
+
+      tag = label_tag(html)
+      assert tag
+      # big, heavy, italic, soft — placed beside the bar like :outside (left/right
+      # anchor), NOT tiled (no repeated spans / margins)
+      assert tag =~ "font-style: italic"
+      assert tag =~ "font-weight: 800"
+      assert tag =~ "opacity: 0.5"
+      assert tag =~ ~r/(left|right): [\d.]+%/
+      # not tiled — no repeated spans / per-copy margins
+      refute html =~ "margin-right:"
+      refute html =~ ~s(class="inline-block")
+    end
+
+    test "label_watermark_opacity tunes the watermark softness" do
+      assigns = %{events: labeled_task(), range: sample_range()}
+
+      html =
+        render(~H[<.gantt
+  id="g"
+  events={@events}
+  date_range={@range}
+  label_position={:watermark}
+  label_watermark_opacity={0.25}
+/>])
+
+      assert html =~ "opacity: 0.25"
+    end
   end
 end
