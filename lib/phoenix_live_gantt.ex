@@ -16,6 +16,8 @@ defmodule PhoenixLiveGantt do
   - Progress indicator (fill percentage via `extra.progress_pct`)
   - Milestones (zero-duration items rendered as diamonds)
   - Orthogonal dependency connectors with arrow heads
+  - Configurable bar labels — inside / outside / fit / watermark (`label_position`)
+  - Sticky sidebar label column on horizontal scroll
   - Grouping via `extra.group` field
   - Custom item rendering via `:item` slot
 
@@ -191,9 +193,18 @@ defmodule PhoenixLiveGantt do
     doc:
       "Today's date (a `Date`), or a `DateTime`/`NaiveDateTime` for a precise 'now' line — recommended at `:hour` zoom, where the marker lands at the exact time and the current-hour column highlights. Defaults to `Date.utc_today()`."
 
-  attr :row_height, :string, default: "2.5rem"
-  attr :label_width, :string, default: "14rem"
-  attr :on_event_click, :any, default: nil
+  attr :row_height, :string,
+    default: "2.5rem",
+    doc: "Height of each task row, as a CSS length. Drives the chart's vertical density."
+
+  attr :label_width, :string,
+    default: "14rem",
+    doc: "Width of the sticky sidebar label column (the task-name column), as a CSS length."
+
+  attr :on_event_click, :any,
+    default: nil,
+    doc:
+      "phx-click event name fired when a bar/milestone is clicked (requires `enable_hooks`). The handler receives the event id under the `\"event-id\"` param key (hyphen)."
 
   # Sub-project expand/collapse. An event becomes a sub-project by
   # carrying `extra.parent_id => "<other-event-id>"` — the parent

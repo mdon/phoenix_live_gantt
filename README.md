@@ -241,6 +241,53 @@ each takes `icon` (required) plus any of `tooltip`, `phx_click`, `phx_value`,
 (`:top_left | :top_right | :bottom_left | :bottom_right`, default `:top_right`)
 with optional `color`, `text_color`, `flash`, `class`.
 
+## Bar labels
+
+Each task's title can render in one of five ways, set by `label_position`
+(the sidebar's label column always shows the title regardless):
+
+| `label_position` | Where the title goes |
+| --- | --- |
+| `:none` | No bar label — clean bars, lean on the sidebar |
+| `:inside` *(default)* | Overlaid on the bar; clipped or spilling per `label_overflow` |
+| `:outside` | In the empty track beside the bar — never clipped (best for short bars) |
+| `:fit` | Overlaid on the bar, but **hidden** on bars too narrow to show `label_fit_ratio` of the label — so wide bars get a label and narrow ones stay clean (no stub) |
+| `:watermark` | A big, soft, italic copy beside the bar — a quiet annotation |
+
+```heex
+<PhoenixLiveGantt.gantt
+  id="project" events={@tasks} date_range={@range}
+  label_position={:fit}
+  label_fit_ratio={0.4}     {!-- show the label where ≥40% of it fits --}
+  label_side={:auto}        {!-- :auto | :left | :right --}
+  label_overflow={:truncate} {!-- :inside only: :truncate | :clip | :visible --}
+/>
+```
+
+`:fit` is decided in the browser via a pure-CSS container query against each
+bar's *rendered* width, so it tracks the responsive fill at every zoom with no
+JavaScript. `:outside`/`:watermark` sit in the empty track after the bar (and
+flip to before it near the right edge, or to dodge a dependency arrow when one
+side is free). Milestones have no interior, so `:inside`/`:fit` show no diamond
+label — use `:outside`/`:watermark` to label them beside the diamond.
+`label_watermark_opacity` (0–1) tunes the watermark softness. The sidebar column
+is sticky during horizontal scroll.
+
+## Layout & density
+
+```heex
+<PhoenixLiveGantt.gantt
+  id="project" events={@tasks} date_range={@range}
+  row_height="2.5rem"   {!-- per-row height --}
+  min_bar_px={0}        {!-- floor every bar to N px so short tasks stay clickable (0 = true duration) --}
+  tiny_bar_px={5}       {!-- show a ▾ marker when a bar renders narrower than this (0 = off) --}
+/>
+```
+
+`min_bar_px` widens the bar itself (overstating very short tasks); `tiny_bar_px`
+leaves the bar at its true width and just flags it with a marker — both are
+pure-CSS decisions against the rendered width.
+
 ## Translations
 
 There are two layers, and they're deliberately separate:

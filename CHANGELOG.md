@@ -1,5 +1,48 @@
 # Changelog
 
+## [0.4.0] — 2026-06-26
+
+Configurable bar labels (inside / outside / fit / watermark), a sticky sidebar,
+and a batch of label/marker fixes.
+
+### Added
+
+- **Configurable bar labels** via `label_position` — `:none` (clean bars),
+  `:inside` (overlaid, the default), `:outside` (in the empty track beside the
+  bar, never clipped), `:fit` (overlaid but hidden on bars too narrow to show
+  `label_fit_ratio` of the label), and `:watermark` (a big, soft, italic copy
+  beside the bar). Tuned with `label_side`, `label_overflow`, `label_fit_ratio`,
+  and `label_watermark_opacity`. `:fit` is decided in the browser via a pure-CSS
+  container query against each bar's rendered width, so it tracks the responsive
+  fill at every zoom with no JavaScript.
+- **Sticky sidebar label column** — the task-name column stays pinned during
+  horizontal scroll.
+
+### Changed
+
+- **`:auto` outside/watermark labels dodge dependency arrows.** When one side of
+  the bar is free of connector arrows, an `:auto` label picks that side, falling
+  back to the fit-based after→before flip otherwise.
+- **The too-small-task marker is centered on the task span** (`tiny_bar_px`),
+  instead of sitting at the task's start.
+- **The default bar title is now a sibling overlay** in every mode, so an
+  `:outside` / `:visible` label is never clipped by the bar's `overflow-hidden`;
+  `bar_title_class` is now typography-only.
+
+### Fixed
+
+- **Connector labels are no longer horizontally stretched.** They render as an
+  HTML overlay beside the arrow instead of SVG `<text>` inside the
+  fill-stretched connector layer (which distorted the glyphs); they still track
+  the arrow as the chart fills and keep a readable halo.
+- **`:inside` milestones no longer render a label overlapping the diamond.** A
+  diamond has no interior, so it shows no `:inside`/`:fit` label — use `:outside`
+  / `:watermark` to label milestones beside the diamond.
+- **The too-small-task popover opens at the correct position at week/month zoom**
+  — the triangle marker now re-anchors the popover to its bar.
+- **The milestone `:outside` label gap no longer grows with the responsive
+  fill** — it's anchored at the diamond center with fixed-px clearance.
+
 ## [0.3.0] — 2026-06-22
 
 Followable connector routing for dense charts, a relocated Today badge, and
