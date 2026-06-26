@@ -2382,9 +2382,11 @@ defmodule PhoenixLiveGanttTest do
 
       assert html =~ "lg-connector-label"
       assert html =~ "5d lag"
-      # Halo stroke keeps the label readable over bars and lines
-      assert html =~ "stroke-base-100"
-      assert html =~ ~s(paint-order="stroke")
+      # Rendered as an HTML overlay (not SVG text in the stretched shaft, which
+      # distorted it). The base-100 text-shadow halo keeps it readable over bars.
+      assert html =~ "lg-connector-labels"
+      assert html =~ ".lg-connector-label {"
+      assert html =~ "text-shadow:"
     end
 
     test "labeled FS uses detour when gap is too narrow for the label" do
@@ -2443,8 +2445,8 @@ defmodule PhoenixLiveGanttTest do
       html =
         render(~H"<.gantt events={@events} date_range={@range} connectors={@connectors} />")
 
-      # rotate(-90 cx cy) transform on both rect and text
-      assert html =~ ~r/transform="rotate\(-90 \d+ \d+\)"/
+      # The HTML label rotates via a CSS transform (was an SVG rotate attr).
+      assert html =~ "rotate(-90deg)"
     end
 
     test "smart label placement slides label along segment to avoid bars" do
@@ -2480,15 +2482,20 @@ defmodule PhoenixLiveGanttTest do
       html =
         render(~H"<.gantt events={@events} date_range={@range} connectors={@connectors} />")
 
-      # Label x extracted from the label <text> (attribute order: x first)
-      [[_, lx_str]] =
-        Regex.scan(~r/<text x="(\d+)"[^>]*lg-connector-label/, html)
+      # The label is an HTML overlay positioned by `left: X%` of the content
+      # width; convert back to px to check placement. (content width from the
+      # shaft SVG's viewBox.)
+      [_, cw_str] = Regex.run(~r/lg-connectors[^>]*viewBox="0 0 (\d+) /, html)
+      cw = String.to_integer(cw_str)
 
-      label_x = String.to_integer(lx_str)
+      [[_, lpct_str]] =
+        Regex.scan(~r/class="lg-connector-label [^"]*"\s+style="left: ([\d.]+)%/, html)
+
+      label_x = round(String.to_float(lpct_str) * cw / 100)
 
       # Obstacle bar at x=[216, 408] (Apr 10 to 18 at week zoom). With
       # smart sliding the label should land outside that range (plus
-      # small rect half-width clearance) instead of on top of it.
+      # small clearance) instead of on top of it.
       assert label_x > 408 or label_x < 216,
              "Expected label_x=#{label_x} to slide clear of obstacle bar [216, 408]"
     end
@@ -2535,7 +2542,7 @@ defmodule PhoenixLiveGanttTest do
              "Expected labeled SS trunk offset #{x1 - mid}px to be ≥ 30 (label_half + clearance)"
     end
 
-    test "renders the background rect when label_background={:rect}" do
+    test "label_background={:rect} gives the label a solid background" do
       events = [
         %PhoenixLiveGantt.Task{
           id: "t1",
@@ -2559,11 +2566,13 @@ defmodule PhoenixLiveGanttTest do
           ~H"<.gantt events={@events} date_range={@range} connectors={@connectors} label_background={:rect} />"
         )
 
-      assert html =~ "lg-connector-label-bg"
-      assert html =~ "fill-base-100"
+      # :rect mode adds a solid base-100 background to the HTML label (was a
+      # separate SVG rect; now a bg class on the label div).
+      assert html =~ "lag"
+      assert html =~ ~r/class="lg-connector-label [^"]*bg-base-100/
     end
 
-    test "omits the background rect by default (halo mode)" do
+    test "omits the label background by default (halo mode)" do
       events = [
         %PhoenixLiveGantt.Task{
           id: "t1",
@@ -2585,10 +2594,11 @@ defmodule PhoenixLiveGanttTest do
       html =
         render(~H"<.gantt events={@events} date_range={@range} connectors={@connectors} />")
 
-      refute html =~ "lg-connector-label-bg"
+      # halo mode: the label div carries no solid background
+      refute html =~ ~r/class="lg-connector-label [^"]*bg-base-100/
     end
 
-    test "omits rect and text element when no label given" do
+    test "omits the label element when no label given" do
       events = [
         %PhoenixLiveGantt.Task{
           id: "t1",
@@ -2610,7 +2620,9 @@ defmodule PhoenixLiveGanttTest do
       html =
         render(~H"<.gantt events={@events} date_range={@range} connectors={@connectors} />")
 
-      refute html =~ "lg-connector-label"
+      # no label → no label div (the `lg-connector-labels` overlay container may
+      # still be present; match the singular class with its trailing space).
+      refute html =~ ~s(class="lg-connector-label )
     end
   end
 
@@ -5012,6 +5024,74 @@ defmodule PhoenixLiveGanttTest do
 />])
 
       assert html =~ "opacity: 0.25"
+    end
+
+    test "an :outside :auto label dodges to the track without a dependency arrow" do
+      # a → b (finish-to-start): the arrow leaves a's RIGHT and enters b's LEFT.
+      # Both bars have room on either side, so :auto is free to pick the
+      # arrow-free track: a flips BEFORE (right-anchored), b stays AFTER
+      # (left-anchored).
+      events = [
+        %PhoenixLiveGantt.Task{
+          id: "a",
+          title: "Alpha",
+          start: ~D[2026-01-06],
+          end: ~D[2026-01-09],
+          color: "bg-primary"
+        },
+        %PhoenixLiveGantt.Task{
+          id: "b",
+          title: "Beta",
+          start: ~D[2026-01-14],
+          end: ~D[2026-01-17],
+          color: "bg-primary"
+        }
+      ]
+
+      assigns = %{
+        events: events,
+        connectors: [%{from: "a", to: "b"}],
+        range: Date.range(~D[2026-01-01], ~D[2026-01-25])
+      }
+
+      html =
+        render(
+          ~H[<.gantt events={@events} connectors={@connectors} date_range={@range} label_position={:outside} />]
+        )
+
+      a = label_tag_for(html, "a")
+      b = label_tag_for(html, "b")
+
+      # a: arrow on the right → label before (right-anchored, no left anchor)
+      assert a =~ ~r/right: [\d.]+%/
+      refute a =~ ~r/(^|[^-])left: [\d.]+%/
+
+      # b: arrow on the left → label after (left-anchored, no right anchor)
+      assert b =~ ~r/(^|[^-])left: [\d.]+%/
+      refute b =~ ~r/right: [\d.]+%/
+    end
+
+    test "an :inside milestone shows no label (a diamond has no interior)" do
+      milestone = [
+        %PhoenixLiveGantt.Task{id: "ms", start: ~D[2026-04-10], end: ~D[2026-04-10], title: "MS"}
+      ]
+
+      assigns = %{events: milestone, range: sample_range()}
+
+      html =
+        render(
+          ~H[<.gantt id="g" events={@events} date_range={@range} label_position={:inside} />]
+        )
+
+      refute html =~ "lg-bar-label"
+    end
+
+    # The opening <div ...> of the bar label for a specific event id.
+    defp label_tag_for(html, id) do
+      case Regex.run(~r/<div[^>]*class="lg-bar-label[^>]*data-event-id="#{id}"[^>]*>/, html) do
+        [tag] -> tag
+        _ -> nil
+      end
     end
   end
 end

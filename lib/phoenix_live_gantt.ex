@@ -776,6 +776,14 @@ defmodule PhoenixLiveGantt do
       end)
       |> Enum.map(&normalize_connector/1)
 
+    # Which side of each bar an arrow attaches to (left/right), so an `:auto`
+    # track label (`:outside` / `:watermark`) can dodge to the arrow-free side.
+    # Empty when connectors are hidden — nothing to avoid. See `track_position/5`.
+    label_arrow_sides =
+      if assigns.show_connectors,
+        do: compute_label_arrow_sides(normalized_connectors),
+        else: %{}
+
     # Count outgoing/incoming per {event_id, type} so we can route shared
     # stems (bus routing — arrows from same source share exit stem; arrows
     # to same target share entry stem). Keyed by type to avoid collapsing
@@ -893,6 +901,7 @@ defmodule PhoenixLiveGantt do
       |> assign(:row_positions, row_positions)
       |> assign(:non_working_dates, non_working_dates)
       |> assign(:connector_paths, connector_paths)
+      |> assign(:label_arrow_sides, label_arrow_sides)
       |> assign(:event_tree, event_tree)
       |> assign(:expanded_set, expanded_set)
       |> assign(:subproject_frames, subproject_frames)
@@ -937,6 +946,16 @@ defmodule PhoenixLiveGantt do
            original computed value. */
         .lg-bar-badge[data-badge-corner^="bottom_"] {
           transition: transform 150ms ease;
+        }
+
+        /* Connector labels render as HTML in a non-stretched overlay (not SVG
+           text inside the `preserveAspectRatio="none"` shaft, which distorted
+           them). A stacked base-100 text-shadow gives the same readable halo the
+           SVG `stroke` used, so the label stays legible over bars/lines. */
+        .lg-connector-label {
+          text-shadow:
+            0 0 2px var(--color-base-100), 0 0 2px var(--color-base-100),
+            0 0 2px var(--color-base-100), 0 0 2px var(--color-base-100);
         }
       </style>
 
@@ -1542,7 +1561,8 @@ defmodule PhoenixLiveGantt do
                       bar,
                       @content_width,
                       bar_label_est(bar_title),
-                      @row_px
+                      @row_px,
+                      Map.get(@label_arrow_sides, event.id, %{left: false, right: false})
                     ) %>
                   <div
                     :if={lbl && @item == [] && bar_title not in [nil, ""]}
@@ -1681,48 +1701,6 @@ defmodule PhoenixLiveGantt do
                   data-critical={to_string(p.critical)}
                   data-invalid={to_string(p.invalid)}
                 />
-                <%!-- Optional solid rect behind label (opt-in via `label_background={:rect}`).
-                   Better contrast over bars, at the cost of a visible gap
-                   in the line around narrow labels where the rect extends
-                   past the actual glyph width. --%>
-                <rect
-                  :for={p <- @connector_paths}
-                  :if={p.label && @label_background == :rect}
-                  x={p.label_x - div(p.label_width, 2) - 2}
-                  y={p.label_y - 6}
-                  width={p.label_width + 4}
-                  height={12}
-                  rx="2"
-                  class="lg-connector-label-bg fill-base-100"
-                  transform={p.label_transform}
-                  data-from-id={p.from_id}
-                  data-to-id={p.to_id}
-                />
-                <%!-- Label text. Always carries a base-100 halo (paint-order=stroke
-                   draws the outline before the fill, giving each glyph a ~3px
-                   background-colored margin). In :halo mode it's the only
-                   background treatment; in :rect mode it fills any gap where
-                   the text extends past the rect. --%>
-                <text
-                  :for={p <- @connector_paths}
-                  :if={p.label}
-                  x={p.label_x}
-                  y={p.label_y}
-                  text-anchor="middle"
-                  dominant-baseline="middle"
-                  stroke-width="3"
-                  paint-order="stroke"
-                  class={[
-                    "lg-connector-label text-[0.6rem] font-medium select-none",
-                    "fill-current stroke-base-100",
-                    p.color_class
-                  ]}
-                  transform={p.label_transform}
-                  data-from-id={p.from_id}
-                  data-to-id={p.to_id}
-                >
-                  {p.label}
-                </text>
               </svg>
               <%!-- Arrowhead overlay — a px-faithful layer OUTSIDE the stretched
                    shaft SVG. Each head is anchored by % (so its tip tracks the
@@ -1753,6 +1731,33 @@ defmodule PhoenixLiveGantt do
                   >
                     <path d={p.arrow.d} class="fill-current" />
                   </svg>
+                </div>
+              </div>
+
+              <%!-- Connector LABEL overlay — a non-stretched HTML layer OUTSIDE the
+                   shaft SVG, for the same reason as the arrowheads: SVG text inside
+                   `preserveAspectRatio="none"` gets horizontally stretched. Each
+                   label is anchored by % (x tracks the bar-aligned point) at a
+                   fixed px y, centered on the point, and rotated for a vertical
+                   segment — so the glyphs stay undistorted at any fill. --%>
+              <div
+                :if={@connector_paths != []}
+                class="lg-connector-labels absolute top-0 left-0 w-full pointer-events-none z-20"
+                style={"height: #{@content_height}px"}
+              >
+                <div
+                  :for={p <- @connector_paths}
+                  :if={p.label && p.label != ""}
+                  class={[
+                    "lg-connector-label absolute text-[0.6rem] font-medium leading-none whitespace-nowrap select-none",
+                    @label_background == :rect && "bg-base-100 rounded px-0.5",
+                    p.color_class
+                  ]}
+                  style={"left: #{pct(p.label_x, @content_width)}%; top: #{p.label_y}px; transform: translate(-50%, -50%)#{label_rotation(p)}"}
+                  data-from-id={p.from_id}
+                  data-to-id={p.to_id}
+                >
+                  {p.label}
                 </div>
               </div>
             </div>
@@ -2753,6 +2758,27 @@ defmodule PhoenixLiveGantt do
   defp target_side_for(:ff), do: :east
   defp target_side_for(:sf), do: :east
 
+  # Per-bar map `%{id => %{left: bool, right: bool}}` of which side(s) a connector
+  # attaches to — a source occupies its exit side, a target its entry side
+  # (per the type→side mapping above). Used so an `:auto` track label can dodge to
+  # the side with no arrow. (`:east` = the bar's right/after track, `:west` = its
+  # left/before track.)
+  defp compute_label_arrow_sides(connectors) do
+    Enum.reduce(connectors, %{}, fn c, acc ->
+      acc
+      |> mark_arrow_side(c.from, side_lr(source_side_for(c.type)))
+      |> mark_arrow_side(c.to, side_lr(target_side_for(c.type)))
+    end)
+  end
+
+  defp mark_arrow_side(acc, id, lr) do
+    sides = Map.get(acc, id, %{left: false, right: false})
+    Map.put(acc, id, Map.put(sides, lr, true))
+  end
+
+  defp side_lr(:east), do: :right
+  defp side_lr(:west), do: :left
+
   # Vertical attachment point on a bar's edge. Falls back to row center in
   # three cases:
   # Compute the y where an arrow attaches to a bar's edge. Dispatches on
@@ -3188,12 +3214,12 @@ defmodule PhoenixLiveGantt do
   defp bar_label_est(title) when is_binary(title), do: String.length(title) * @bar_label_char_px
 
   # Position string for a label in the empty TRACK beside the bar — `:right` =
-  # just past the bar's end, `:left` = just before its start, `:auto` = after
-  # unless it would run past the right margin, then before. The ANCHOR is a
+  # just past the bar's end, `:left` = just before its start. The ANCHOR is a
   # content-% position (a true bar edge, or a milestone's center) so it tracks the
   # event as the fill stretches the timeline; the GAP is FIXED px so it stays
-  # constant at every zoom. Shared by `:outside` and `:watermark`.
-  defp track_position(bar, cw, est, side) do
+  # constant at every zoom. `:auto` picks the side via `auto_after?/3` — dodging
+  # the bar's connector arrows when it can. Shared by `:outside` / `:watermark`.
+  defp track_position(bar, cw, est, side, arrows) do
     {anchor_after_px, anchor_before_px, pad} =
       if bar.milestone do
         center = bar.left_px
@@ -3202,11 +3228,14 @@ defmodule PhoenixLiveGantt do
         {bar.left_px + bar.width_px, bar.left_px, @track_label_gap_px}
       end
 
+    after_fits = anchor_after_px + pad + est <= cw - @axis_pad_px
+    before_fits = anchor_before_px - pad - est >= @axis_pad_px
+
     after? =
       case side do
         :left -> false
         :right -> true
-        _ -> anchor_after_px + pad + est <= cw - @axis_pad_px
+        _ -> auto_after?(after_fits, before_fits, arrows)
       end
 
     if after?,
@@ -3215,22 +3244,41 @@ defmodule PhoenixLiveGantt do
         "right: #{pct(cw - anchor_before_px, cw)}%; padding-right: #{pad}px; text-align: right;"
   end
 
+  # `:auto` side choice. Prefer the track with NO arrow (so the label doesn't
+  # overlap a dependency line), then fall back to whichever side the label
+  # actually fits in. `arrows` is `%{left:, right:}` for this bar — all-false when
+  # connectors are hidden / the bar has none, so this collapses to the plain
+  # fit-flip (after unless it would overflow the right edge, then before).
+  defp auto_after?(after_fits, before_fits, arrows) do
+    right_arrow = Map.get(arrows, :right, false)
+    left_arrow = Map.get(arrows, :left, false)
+
+    cond do
+      after_fits and not right_arrow -> true
+      before_fits and not left_arrow -> false
+      after_fits -> true
+      before_fits -> false
+      true -> true
+    end
+  end
+
   # Layout for the default bar label, driven by `label_position` / `label_side` /
-  # `label_overflow` + `opts` (`:fit_ratio`, `:watermark_opacity`).
+  # `label_overflow` + `opts` (`:fit_ratio`, `:watermark_opacity`) + `arrows`
+  # (this bar's connector sides, for `:auto` placement).
   # Returns `nil` for `:none` (and for a milestone in `:fit`, which has no width to
   # fit into), else a map the template applies: `:style` (inline
   # position/width/height/z), `:overflow_class`, `:text_color` (nil = use the
   # bar's contrast color), and `:fit?` / `:fit_bp` (queryable inner span +
   # container-query breakpoint). Always a sibling overlay, so the bar's
   # overflow-hidden never clips it.
-  defp bar_label_layout(:none, _side, _overflow, _opts, _bar, _cw, _est, _row), do: nil
+  defp bar_label_layout(:none, _side, _overflow, _opts, _bar, _cw, _est, _row, _arrows), do: nil
 
   # One label in the empty TRACK beside the bar — never clipped (shrink-to-fit,
-  # abspos), placed by `track_position/4`. Sits on the chart bg → muted color.
-  defp bar_label_layout(:outside, side, _overflow, _opts, bar, cw, est, row) do
+  # abspos), placed by `track_position/5`. Sits on the chart bg → muted color.
+  defp bar_label_layout(:outside, side, _overflow, _opts, bar, cw, est, row, arrows) do
     %{
       style:
-        track_position(bar, cw, est, side) <>
+        track_position(bar, cw, est, side, arrows) <>
           " height: #{row}px; line-height: #{row}px; z-index: 10;",
       overflow_class: "whitespace-nowrap",
       text_color: "text-base-content/80",
@@ -3239,10 +3287,27 @@ defmodule PhoenixLiveGantt do
     }
   end
 
+  # A milestone has no bar interior to hold an `:inside` label, so it gets none —
+  # the name is in the sidebar. (Matches `:fit`; otherwise the zero-width label
+  # would overlap the diamond.) Use `:outside`/`:watermark` to label milestones
+  # beside the diamond.
+  defp bar_label_layout(
+         :inside,
+         _side,
+         _overflow,
+         _opts,
+         %{milestone: true},
+         _cw,
+         _est,
+         _row,
+         _arrows
+       ),
+       do: nil
+
   # Overlaid ON the bar (width = bar width). `:truncate`/`:clip` clip to the bar;
   # `:visible` lets the text spill. `:right` hugs the bar's end. Text color is nil
   # so the template uses the bar's on-color contrast.
-  defp bar_label_layout(:inside, side, overflow, _opts, bar, cw, _est, row) do
+  defp bar_label_layout(:inside, side, overflow, _opts, bar, cw, _est, row, _arrows) do
     overflow_class =
       case overflow do
         :clip -> "overflow-hidden whitespace-nowrap text-clip"
@@ -3265,10 +3330,20 @@ defmodule PhoenixLiveGantt do
   # to show ≥ `fit_ratio` of the label keeps it (truncated to whatever fits) and a
   # narrower bar shows a clean bar — decided per-bar in the browser, fill-aware.
   # A milestone has ~no width, so it would always hide → render no label for it.
-  defp bar_label_layout(:fit, _side, _overflow, _opts, %{milestone: true}, _cw, _est, _row),
-    do: nil
+  defp bar_label_layout(
+         :fit,
+         _side,
+         _overflow,
+         _opts,
+         %{milestone: true},
+         _cw,
+         _est,
+         _row,
+         _arrows
+       ),
+       do: nil
 
-  defp bar_label_layout(:fit, side, _overflow, opts, bar, cw, est, row) do
+  defp bar_label_layout(:fit, side, _overflow, opts, bar, cw, est, row, _arrows) do
     %{
       style: inside_style(bar, cw, row, side) <> " container-type: inline-size;",
       overflow_class: "overflow-hidden",
@@ -3283,12 +3358,12 @@ defmodule PhoenixLiveGantt do
   # oversized annotation rather than a loud title. (Started as a tiled background
   # band; trimmed to a single beside-the-bar copy because the tiling read as too
   # busy.)
-  defp bar_label_layout(:watermark, side, _overflow, opts, bar, cw, est, row) do
+  defp bar_label_layout(:watermark, side, _overflow, opts, bar, cw, est, row, arrows) do
     font = round(row * 0.72)
 
     %{
       style:
-        track_position(bar, cw, est, side) <>
+        track_position(bar, cw, est, side, arrows) <>
           " height: #{row}px; line-height: #{row}px; font-size: #{font}px; " <>
           "font-weight: 800; font-style: italic; letter-spacing: 0.04em; " <>
           "opacity: #{opts.watermark_opacity}; z-index: 10;",
@@ -3306,6 +3381,12 @@ defmodule PhoenixLiveGantt do
     "left: #{pct(bar.left_px, cw)}%; width: #{pct(bar.width_px, cw)}%; " <>
       "height: #{row}px; line-height: #{row}px; padding: 0 8px; text-align: #{align}; z-index: 11;"
   end
+
+  # CSS rotation for a connector label in the HTML overlay: a vertical segment
+  # carries a `label_transform` (the old SVG `rotate(-90 …)`), so the HTML copy
+  # rotates -90°; a horizontal one stays upright.
+  defp label_rotation(%{label_transform: t}) when is_binary(t), do: " rotate(-90deg)"
+  defp label_rotation(_), do: ""
 
   # Slide the label along its segment (a horizontal leg for detours, a
   # vertical trunk otherwise) until its rect doesn't overlap any
