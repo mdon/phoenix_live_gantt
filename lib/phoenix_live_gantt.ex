@@ -594,6 +594,11 @@ defmodule PhoenixLiveGantt do
   attr :class, :string, default: ""
   attr :dir, :atom, default: :ltr
 
+  attr :style_nonce, :string,
+    default: nil,
+    doc:
+      "Content-Security-Policy nonce put on every `<style>` tag the component renders (the fade/pin rules, the `tiny_bar_px` container query, and the per-bar `label_position={:fit}` rules). Set it when the host serves a nonce-based `style-src` without `'unsafe-inline'`; otherwise the browser drops those tags. Must be the nonce of the page's CSP header — the one from the initial HTTP response, also on LiveView re-renders over the socket (carry it in the session). `nil` (default) renders no `nonce` attribute. Note the nonce covers `<style>` TAGS only: the chart also positions bars with inline `style=\"…\"` attributes, which a strict policy must allow separately (`style-src-attr 'unsafe-inline'`)."
+
   # --- Built-in toolbar (optional) ---
   #
   # When `show_header` is true the component renders its own toolbar with
@@ -935,7 +940,7 @@ defmodule PhoenixLiveGantt do
          compositor-cheap and doesn't repaint on scroll, and at 0.3 a colored bar
          already blends most of the way to the background, so it still reads as
          "inactive" without the layer-explosion cost. --%>
-      <style>
+      <style nonce={@style_nonce}>
         .lg-faded {
           opacity: 0.3 !important;
           transition: opacity 150ms ease;
@@ -978,14 +983,13 @@ defmodule PhoenixLiveGantt do
          re-evaluates on resize automatically — so the decision is server-emitted
          + browser-resolved against true screen pixels, instant on first paint,
          no socket/hook needed. The threshold is `tiny_bar_px` (an integer attr,
-         so safe to interpolate); injected raw because HEEx treats `<style>`
-         bodies as opaque text (CSS braces aren't interpolation). Assumes a
-         uniform `tiny_bar_px` across charts sharing a page. --%>
-      <%= if @tiny_bar_px > 0 do %>
-        {Phoenix.HTML.raw(
-          "<style>.lg-tiny-marker{display:none}@container (max-width:#{@tiny_bar_px}px){.lg-tiny-marker{display:block}}</style>"
-        )}
-      <% end %>
+         so safe to interpolate); interpolated with EEx tags because HEEx
+         treats `<style>` bodies as opaque text (CSS braces aren't
+         interpolation). Assumes a uniform `tiny_bar_px` across charts sharing
+         a page. --%>
+      <style :if={@tiny_bar_px > 0} nonce={@style_nonce}>
+        .lg-tiny-marker{display:none}@container (max-width:<%= @tiny_bar_px %>px){.lg-tiny-marker{display:block}}
+      </style>
 
       <%!-- Optional built-in toolbar (zoom switcher, today, prev/next).
            Sits above the scroll container so it doesn't scroll horizontally.
@@ -1594,11 +1598,12 @@ defmodule PhoenixLiveGantt do
                       {bar_title}
                     <% end %>
                   </div>
-                  <%= if lbl && lbl.fit? && @item == [] && bar_title not in [nil, ""] do %>
-                    {Phoenix.HTML.raw(
-                      "<style>@container (max-width:#{lbl.fit_bp}px){##{bar_id}-fl{display:none}}</style>"
-                    )}
-                  <% end %>
+                  <style
+                    :if={lbl && lbl.fit? && @item == [] && bar_title not in [nil, ""]}
+                    nonce={@style_nonce}
+                  >
+                    @container (max-width:<%= lbl.fit_bp %>px){#<%= bar_id %>-fl{display:none}}
+                  </style>
 
                   <%!-- Popover anchored to the bar / milestone's left edge —
                        sibling (not child) so the bar's overflow-hidden doesn't

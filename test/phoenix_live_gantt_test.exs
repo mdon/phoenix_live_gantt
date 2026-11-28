@@ -4958,6 +4958,56 @@ defmodule PhoenixLiveGanttTest do
       assert html =~ ~r/@container \(max-width:\d+px\)\{#g-bar-lab-fl\{display:none\}\}/
     end
 
+    test "style_nonce is put on every <style> tag (static, tiny-marker, per-bar :fit)" do
+      assigns = %{events: labeled_task(), range: sample_range()}
+
+      html =
+        render(
+          ~H[<.gantt id="g" events={@events} date_range={@range} label_position={:fit} style_nonce="abc123" />]
+        )
+
+      tags = Regex.scan(~r/<style[^>]*>/, html) |> List.flatten()
+      # static rules + tiny-marker query + one :fit rule for the single bar
+      assert length(tags) == 3
+      assert Enum.all?(tags, &(&1 == ~s(<style nonce="abc123">)))
+    end
+
+    test "without style_nonce the <style> tags carry no nonce attribute" do
+      assigns = %{events: labeled_task(), range: sample_range()}
+
+      html =
+        render(~H[<.gantt id="g" events={@events} date_range={@range} label_position={:fit} />])
+
+      tags = Regex.scan(~r/<style[^>]*>/, html) |> List.flatten()
+      assert length(tags) == 3
+      assert Enum.all?(tags, &(&1 == "<style>"))
+      refute html =~ "nonce"
+    end
+
+    test "style_nonce is HTML-escaped" do
+      assigns = %{events: labeled_task(), range: sample_range(), nonce: ~s(a"><script>)}
+
+      html =
+        render(
+          ~H[<.gantt id="g" events={@events} date_range={@range} label_position={:fit} style_nonce={@nonce} />]
+        )
+
+      refute html =~ "<script>"
+      assert html =~ ~s(nonce="a&quot;&gt;&lt;script&gt;")
+    end
+
+    test "an event id cannot break out of the per-bar :fit <style> tag" do
+      [task] = labeled_task()
+      evil = %{task | id: "x</style><script>alert(1)</script>"}
+      assigns = %{events: [evil], range: sample_range()}
+
+      html =
+        render(~H[<.gantt id="g" events={@events} date_range={@range} label_position={:fit} />])
+
+      refute html =~ "<script>"
+      refute html =~ "x</style>"
+    end
+
     test "label_fit_ratio scales the :fit container-query breakpoint" do
       bp = fn r ->
         assigns = %{events: labeled_task(), range: sample_range(), r: r}

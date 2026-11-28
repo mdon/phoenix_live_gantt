@@ -482,6 +482,26 @@ Dependency arrows are plain maps referencing event ids:
   `PhoenixLiveGantt.TestHelpers` adds property assertions (bar containment, ordering,
   connector validity) you can use in your own tests.
 
+## Content-Security-Policy
+
+The component renders a few `<style>` tags of its own (the popover fade rules,
+the `tiny_bar_px` container query, and one small rule per bar with
+`label_position={:fit}`). Under a nonce-based `style-src` without
+`'unsafe-inline'` the browser drops them unless they carry the page's nonce —
+pass it with `style_nonce`:
+
+```heex
+<.gantt events={@events} date_range={@range} style_nonce={@csp_nonce} />
+```
+
+- The nonce must be the one in the page's CSP header, i.e. from the initial HTTP
+  response. A LiveView re-renders over the socket, so carry the nonce into the
+  LiveView (session → assign) rather than generating a new one on mount.
+- The nonce covers `<style>` **tags** only. Bars, columns and markers are
+  positioned with inline `style="…"` attributes, which a nonce cannot
+  authorise: a strict policy also needs `style-src-attr 'unsafe-inline'`.
+- Scripts need nothing: there are no inline scripts or inline event handlers.
+
 ## Gotchas
 
 The short list of things that bite, collected from building the first
