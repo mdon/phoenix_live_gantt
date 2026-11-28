@@ -1,5 +1,28 @@
 # Changelog
 
+## [0.5.0] — 2026-11-28
+
+A Content-Security-Policy nonce for the component's `<style>` tags, and a fix
+for a markup-injection hole in the per-bar `:fit` rule.
+
+### Added
+
+- **`style_nonce` attr** — puts the host's CSP nonce on every `<style>` tag the
+  component renders (the fade/pin rules, the `tiny_bar_px` container query, and
+  the per-bar `label_position={:fit}` rules), so they survive a nonce-based
+  `style-src` without `'unsafe-inline'`. Default `nil` renders no `nonce`
+  attribute. The nonce covers `<style>` tags only: the chart's inline
+  `style="…"` attributes still need `style-src-attr 'unsafe-inline'`. See the
+  README's new "Content-Security-Policy" section. (#1)
+
+### Security
+
+- **An event `id` can no longer break out of the per-bar `:fit` `<style>` tag.**
+  The id was interpolated into a raw `<style>` string, so an id containing
+  `</style>` could inject markup (script injection if ids come from user
+  input) on charts using `label_position={:fit}`. The tags are now rendered by
+  HEEx with escaped interpolation.
+
 ## [0.4.0] — 2026-06-26
 
 Configurable bar labels (inside / outside / fit / watermark), a sticky sidebar,
