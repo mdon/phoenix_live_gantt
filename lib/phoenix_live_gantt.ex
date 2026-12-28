@@ -1845,8 +1845,7 @@ defmodule PhoenixLiveGantt do
           <span
             aria-hidden="true"
             class={if @expanded?, do: "hero-minus-mini w-4 h-4", else: "hero-plus-mini w-4 h-4"}
-          >
-          </span>
+          ></span>
         </button>
       </div>
     </div>
